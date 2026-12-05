@@ -169,6 +169,28 @@ enum OtaFunctions {
         }
     }
 
+    /// Apply the pending payload now instead of on the next launch: core
+    /// shuts PHP down, installs pending.zip, boots PHP again and re-renders
+    /// the current screen, in the same process. Returns before
+    /// any of that happens — PHP is answering this call, and the restart
+    /// waits for it to get back to its event loop.
+    class ApplyNow: BridgeFunction {
+        func execute(parameters: [String: Any]) throws -> [String: Any] {
+            guard FileManager.default.fileExists(atPath: OtaFunctions.pendingZip.path) else {
+                return BridgeResponse.error(code: "ota", message: "no pending payload")
+            }
+            let version = OtaFunctions.versionString(from: parameters) ?? OtaFunctions.installedVersion
+            OtaFunctions.installedVersion = version
+            HotReloadCoordinator.shared.applyPendingUpdateAndReload()
+            return BridgeResponse.success(data: [
+                "success": true,
+                "version": version,
+                "current_version": version,
+                "restarting": true
+            ])
+        }
+    }
+
     class Rollback: BridgeFunction {
         func execute(parameters: [String: Any]) throws -> [String: Any] {
             let fm = FileManager.default

@@ -224,6 +224,32 @@ class Ota
         return $applied;
     }
 
+    /**
+     * Install the downloaded update now and restart the app's PHP in place,
+     * instead of waiting for the next launch. This returns before the restart:
+     * native waits for PHP to finish handling the current event, then shuts
+     * the runtime down, installs the payload, boots it again and re-renders the
+     * current screen. Nothing held in memory survives, so call it only once
+     * the person has agreed to restart.
+     */
+    public function applyNow(int|string|null $version = null): array
+    {
+        $params = [];
+        if ($version !== null && $version !== '') {
+            $params['version'] = $version;
+        }
+
+        $applied = $this->call('Ota.ApplyNow', $params);
+
+        if (! $applied || empty($applied['success'])) {
+            UpdateFailed::dispatch('apply', $applied['error'] ?? $applied['message'] ?? 'Apply failed.');
+
+            return ['success' => false, 'stage' => 'apply'];
+        }
+
+        return $applied;
+    }
+
     public function rollback(): bool
     {
         $result = $this->call('Ota.Rollback');
