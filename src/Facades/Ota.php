@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static array check()
  * @method static array downloadAndApply(bool $silent = false)
  * @method static array install(bool $silent = false, int|string|null $version = null)
+ * @method static array applyNow(int|string|null $version = null)
  * @method static bool rollback()
  * @method static array prompt()
  * @method static array answerPrompt(\Nativephp\MobileOta\Events\UpdatePromptAnswered $answer)

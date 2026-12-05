@@ -39,6 +39,12 @@
             "description": "Queue the pending zip for core to extract on the next boot"
         },
         {
+            "name": "Ota.ApplyNow",
+            "android": "com.nativephp.plugins.mobile_ota.OtaFunctions.ApplyNow",
+            "ios": "OtaFunctions.ApplyNow",
+            "description": "Install the pending zip now and restart PHP in place, without relaunching the app"
+        },
+        {
             "name": "Ota.Rollback",
             "android": "com.nativephp.plugins.mobile_ota.OtaFunctions.Rollback",
             "ios": "OtaFunctions.Rollback",

@@ -32,6 +32,10 @@ import java.util.Base64
 object OtaFunctions {
     private const val PREFS = "nativephp_ota"
     private const val KEY_VERSION = "version"
+    // Set by ApplyNow until the restart is known to have stuck: the version to
+    // go back to, and the release being installed.
+    private const val KEY_PREVIOUS_VERSION = "previous_version"
+    private const val KEY_APPLYING_RELEASE = "applying_release"
 
     /**
      * Public keys Bifrost signs releases with, by key id: base64 DER
@@ -107,7 +111,48 @@ object OtaFunctions {
     // Written after the zip, so its absence marks an interrupted download.
     private fun pendingManifest(context: Context) = File(updatesDir(context), "pending.json")
 
+    // Written by core when an in-place restart rolled a release back because
+    // it did not boot. Core never applies that release again.
+    private fun failedManifest(context: Context) = File(updatesDir(context), "failed.json")
+
+    /** release_uuid of the release that failed to boot on this device, or null. */
+    private fun failedRelease(context: Context): String? = runCatching {
+        JSONObject(failedManifest(context).readText()).optString("release_uuid").ifEmpty { null }
+    }.getOrNull()
+
+    /** The release core last installed, from the marker it writes beside the app. */
+    private fun installedRelease(context: Context): String? = runCatching {
+        File(appStorageDir(context), "laravel/.ota_applied").readText().trim().ifEmpty { null }
+    }.getOrNull()
+
+    private fun releaseOf(manifest: File): String? = runCatching {
+        JSONObject(manifest.readText()).optString("release_uuid").ifEmpty { null }
+    }.getOrNull()
+
+    /**
+     * Settles what ApplyNow recorded. If core rolled the release back, the
+     * version goes back to the one before it; once core has installed it (its
+     * .ota_applied marker names the release), the new version stands.
+     */
+    private fun settleApplyNow(context: Context) {
+        val p = prefs(context)
+        val applying = p.getString(KEY_APPLYING_RELEASE, null) ?: return
+        when {
+            applying == failedRelease(context) -> {
+                val previous = p.getString(KEY_PREVIOUS_VERSION, null)
+                p.edit().apply {
+                    if (previous.isNullOrEmpty()) remove(KEY_VERSION) else putString(KEY_VERSION, previous)
+                    remove(KEY_PREVIOUS_VERSION)
+                    remove(KEY_APPLYING_RELEASE)
+                }.apply()
+                Log.w("OTA", "Release $applying failed to boot and was rolled back; version is ${previous ?: "unset"} again")
+            }
+            applying == installedRelease(context) -> p.edit().remove(KEY_PREVIOUS_VERSION).remove(KEY_APPLYING_RELEASE).apply()
+        }
+    }
+
     private fun installedVersion(context: Context): String {
+        settleApplyNow(context)
         val p = prefs(context)
         return try {
             p.getString(KEY_VERSION, null)?.takeIf { it.isNotEmpty() }
@@ -154,6 +199,9 @@ object OtaFunctions {
         override fun execute(parameters: Map<String, Any>): Map<String, Any> {
             val url = parameters["url"] as? String
                 ?: return BridgeResponse.error(BridgeError.InvalidParameters("url is required"))
+            (parameters["release"] as? String)?.takeIf { it.isNotBlank() && it == failedRelease(context) }?.let {
+                return BridgeResponse.error(BridgeError.ExecutionFailed("release $it failed to boot on this device"))
+            }
             return runCatching {
                 backupPendingIfPresent(context)
                 val pending = pendingZip(context)
@@ -206,6 +254,17 @@ object OtaFunctions {
                     pendingManifest(context).writeText(manifest.toString(2))
                 }
 
+                // The version this download replaces, kept until the release is
+                // known to have stuck (settleApplyNow). A second download before
+                // the first was applied keeps the original.
+                val release = (parameters["release"] as? String)?.takeIf { it.isNotBlank() }
+                settleApplyNow(context)
+                prefs(context).edit().apply {
+                    if (prefs(context).getString(KEY_APPLYING_RELEASE, null) == null) {
+                        putString(KEY_PREVIOUS_VERSION, installedVersion(context))
+                    }
+                    if (release != null) putString(KEY_APPLYING_RELEASE, release) else remove(KEY_APPLYING_RELEASE)
+                }.commit()
                 when (val v = parameters["version"]) {
                     is String -> if (v.isNotEmpty()) storeVersion(context, v)
                     is Number -> storeVersion(context, v.toString())
@@ -237,6 +296,50 @@ object OtaFunctions {
                 "queued" to true,
                 "applyOnNextBoot" to true,
                 "restartRequired" to true
+            ))
+        }
+    }
+
+    /**
+     * Apply the pending payload now instead of on the next launch: core
+     * shuts PHP down, installs pending.zip, boots PHP again and re-renders
+     * the current screen, in the same process. Returns before
+     * any of that happens — PHP is answering this call, and the restart
+     * waits for it to get back to its event loop.
+     */
+    class ApplyNow(private val context: Context) : BridgeFunction {
+        override fun execute(parameters: Map<String, Any>): Map<String, Any> {
+            if (!pendingZip(context).exists()) {
+                return BridgeResponse.error(BridgeError.ExecutionFailed("no pending payload"))
+            }
+            val activity = com.nativephp.mobile.ui.MainActivity.instance
+                ?: return BridgeResponse.error(BridgeError.ExecutionFailed("no running activity"))
+            val release = releaseOf(pendingManifest(context))
+            if (release != null && release == failedRelease(context)) {
+                return BridgeResponse.error(BridgeError.ExecutionFailed("release $release failed to boot on this device"))
+            }
+            settleApplyNow(context)
+            val p = prefs(context)
+            val recordedByDownload = p.getString(KEY_APPLYING_RELEASE, null) != null
+            val version = versionParam(parameters, context)
+            // Recorded before the restart starts, because core may roll the
+            // release back. Download has already done it for its own payloads.
+            if (!recordedByDownload) {
+                p.edit().apply {
+                    putString(KEY_PREVIOUS_VERSION, installedVersion(context))
+                    if (release != null) putString(KEY_APPLYING_RELEASE, release) else remove(KEY_APPLYING_RELEASE)
+                }.commit()
+            }
+            if (!activity.applyPendingUpdateAndRestart()) {
+                if (!recordedByDownload) p.edit().remove(KEY_PREVIOUS_VERSION).remove(KEY_APPLYING_RELEASE).apply()
+                return BridgeResponse.error(BridgeError.ExecutionFailed("cannot restart in place; the update applies on next launch"))
+            }
+            storeVersion(context, version)
+            return BridgeResponse.success(mapOf(
+                "success" to true,
+                "version" to version,
+                "current_version" to version,
+                "restarting" to true
             ))
         }
     }
@@ -275,6 +378,7 @@ object OtaFunctions {
                 "version" to version,
                 "current_version" to version,
                 "hasPrevious" to previousZip(context).exists(),
+                "failedRelease" to (failedRelease(context) ?: ""),
                 "pending" to pending,
                 "queued" to pending,
                 "applyOnNextBoot" to pending
@@ -726,6 +830,9 @@ object OtaFunctions {
                 body.optString("download_url", "")
             } else {
                 ""
+            }
+            if (releaseUuid.isNotBlank() && releaseUuid == failedRelease(context)) {
+                return unavailable(version, "release $releaseUuid failed to boot on this device")
             }
             val available = !upToDate && downloadUrl.isNotBlank() && releaseUuid.isNotBlank()
 
