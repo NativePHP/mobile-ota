@@ -55,7 +55,7 @@ Set `NATIVEPHP_OTA_MODE` in your `.env`:
 |---|---|
 | `manual` (default) | Nothing happens on its own. Your app decides when to check, using the methods below. |
 | `prompt` | Once per launch, the app checks for an update in the background and, once it's on screen, asks **Later** or **Update**. **Update** downloads it behind a progress screen, then tells the user to close and reopen the app (you'll get `UpdateDownloaded` or `UpdateFailed`). The app is never restarted for them; the update is applied the next time it starts. **Later** asks again on the next launch. |
-| `silent` | Once per launch, the app checks for an update in the background and downloads it, with nothing on screen. Starting the app never waits for it. You'll get `UpdateDownloaded` and `UpdateApplied`, or `UpdateFailed`. A downloaded update is applied the next time the app starts. If the app is closed before the download finishes, the next launch tries again. |
+| `silent` | On launch, and when the app comes back to the foreground (at most once every 5 minutes), the app checks for an update in the background and downloads it, with nothing on screen. Starting the app never waits for it. You'll get `UpdateDownloaded` and `UpdateApplied`, or `UpdateFailed`. A downloaded update is applied the next time the app starts. If the app is closed before the download finishes, the next launch tries again. |
 
 The mode is part of the app, so set it before you ship the store build that should use it. An update can change it
 for the builds that install that update.

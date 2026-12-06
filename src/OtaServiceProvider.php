@@ -2,7 +2,9 @@
 
 namespace Nativephp\MobileOta;
 
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Native\Mobile\Events\App\AppForegrounded;
 use Native\Mobile\Testing\FakeBridge;
 use Nativephp\MobileOta\Commands\CopyAssetsCommand;
 use Nativephp\MobileOta\Facades\Ota as OtaFacade;
@@ -41,6 +43,16 @@ class OtaServiceProvider extends ServiceProvider
         if (function_exists('nativephp_call') && ! $this->app->runningUnitTests()) {
             $this->app->booted(function () {
                 OtaFacade::onLaunch();
+            });
+        }
+
+        // iOS mostly resumes an app rather than launching it again, so a check
+        // once per launch can leave a release waiting until the app is
+        // force-quit. Native runs at most one silent check every few minutes.
+        // Cores before 4.8 have no foreground event and check per launch only.
+        if (class_exists(AppForegrounded::class)) {
+            Event::listen(AppForegrounded::class, function () {
+                OtaFacade::onForeground();
             });
         }
     }

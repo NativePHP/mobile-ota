@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static array prompt()
  * @method static array answerPrompt(\Nativephp\MobileOta\Events\UpdatePromptAnswered $answer)
  * @method static void onLaunch()
+ * @method static void onForeground()
  *
  * @see \Nativephp\MobileOta\Ota
  */

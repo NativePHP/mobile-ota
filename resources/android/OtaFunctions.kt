@@ -362,8 +362,10 @@ object OtaFunctions {
      */
     class Silent(private val activity: FragmentActivity) : BridgeFunction {
         override fun execute(parameters: Map<String, Any>): Map<String, Any> {
-            // Once per process, for the same reason as the prompt: PHP boots
-            // more than once per launch and asks every time.
+            // PHP boots more than once per launch and asks every time, and
+            // asks again each time the app comes back to the foreground, so
+            // a check starts only when none is running and none started in
+            // the last few minutes.
             if (!claimSilent()) {
                 return BridgeResponse.success(mapOf("scheduled" to false, "reason" to "already started"))
             }
@@ -375,6 +377,8 @@ object OtaFunctions {
                     updateSilently(activity, parameters)
                 } catch (e: Exception) {
                     Log.e("OtaFunctions.Silent", "Silent update stopped: ${e.message}", e)
+                } finally {
+                    finishSilent()
                 }
             }.start()
 
@@ -617,10 +621,30 @@ object OtaFunctions {
     /** True the first time it is called in this process, false after. */
     private fun claimPrompt(): Boolean = prompted.compareAndSet(false, true)
 
-    private val updatedSilently = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** How long after one silent check the next may start. */
+    private const val SILENT_INTERVAL_MS = 5 * 60 * 1000L
 
-    /** True the first time it is called in this process, false after. */
-    private fun claimSilent(): Boolean = updatedSilently.compareAndSet(false, true)
+    private val silentLock = Any()
+    private var updatingSilently = false
+    private var silentStartedAt: Long? = null
+
+    /**
+     * True when no silent check is running and none started in the last
+     * SILENT_INTERVAL_MS; the caller then runs one and calls finishSilent().
+     */
+    private fun claimSilent(): Boolean = synchronized(silentLock) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val started = silentStartedAt
+        if (updatingSilently || (started != null && now - started < SILENT_INTERVAL_MS)) {
+            false
+        } else {
+            updatingSilently = true
+            silentStartedAt = now
+            true
+        }
+    }
+
+    private fun finishSilent() = synchronized(silentLock) { updatingSilently = false }
 
     /**
      * Whether the queued payload is already this release: pending.zip is there
