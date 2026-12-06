@@ -69,18 +69,34 @@ enum OtaFunctions {
                 try OtaFunctions.backupPendingIfPresent()
                 var request = URLRequest(url: url)
                 request.httpMethod = "GET"
-                request.timeoutInterval = 120
+                // A payload can take minutes on a slow mobile connection, so
+                // there is no limit on the whole download, only on a stall:
+                // it fails when no data arrives for downloadStallTimeout.
+                // The session's resource timeout guarantees the completion
+                // handler runs, so waiting for it can't hang.
+                let configuration = URLSessionConfiguration.default
+                configuration.timeoutIntervalForRequest = OtaFunctions.downloadStallTimeout
+                configuration.timeoutIntervalForResource = OtaFunctions.downloadResourceTimeout
+                let session = URLSession(configuration: configuration)
+                defer { session.finishTasksAndInvalidate() }
                 let semaphore = DispatchSemaphore(value: 0)
                 var body: Data?
                 var statusCode = 0
                 var requestError: Error?
-                URLSession.shared.dataTask(with: request) { data, response, error in
+                let task = session.dataTask(with: request) { data, response, error in
                     body = data
                     statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
                     requestError = error
                     semaphore.signal()
-                }.resume()
-                _ = semaphore.wait(timeout: .now() + 120)
+                }
+                // Leaving the app suspends it, and this download with it, so
+                // ask iOS for the time it allows to finish in the background.
+                // When that runs out the download is cancelled and fails as
+                // any interrupted one does; the next check starts it again.
+                let background = BackgroundTime(name: "nativephp-ota-download") { task.cancel() }
+                defer { background.end() }
+                task.resume()
+                semaphore.wait()
                 if let requestError {
                     return [
                         "success": false,
@@ -355,6 +371,36 @@ enum OtaFunctions {
         let message = signedMessage(project: identity[0], arc: identity[1], fingerprint: identity[2], algorithm: identity[3], release: identity[4], sha256: sha256, size: body.count)
         return isValidSignature(signature, keyId: keyId, message: message) ? nil : "signature invalid"
     }
+
+    /// Time iOS grants to finish work after the app leaves the foreground.
+    /// end() may be called more than once, from any thread.
+    final class BackgroundTime {
+        private let lock = NSLock()
+        private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+        init(name: String, onExpiry: @escaping () -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+                onExpiry()
+                self?.end()
+            }
+        }
+
+        func end() {
+            lock.lock()
+            defer { lock.unlock() }
+            guard identifier != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(identifier)
+            identifier = .invalid
+        }
+    }
+
+    /// How long a download may go without receiving any data before it fails.
+    static let downloadStallTimeout: TimeInterval = 30
+
+    /// The longest a whole download may take, which only bounds the wait.
+    static let downloadResourceTimeout: TimeInterval = 30 * 60
 
     private static let claimLock = NSLock()
     private static var prompted = false
