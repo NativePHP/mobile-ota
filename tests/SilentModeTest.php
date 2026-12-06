@@ -1,11 +1,12 @@
 <?php
 
 /**
- * Silent mode: once per launch, check, download and queue a waiting release
+ * Silent mode: on launch and on returning to the app, check, download and queue a waiting release
  * in the background, with nothing on screen and without holding up the boot.
  */
 
 use Illuminate\Support\Facades\Event;
+use Native\Mobile\Events\App\AppForegrounded;
 use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
 use Nativephp\MobileOta\Events\UpdateApplied;
@@ -163,3 +164,28 @@ it('downloads natively with the same safety checks as everything else', function
         expect($work)->toContain('"'.$event.'"');
     }
 })->with($platforms);
+
+it('asks the native side again when the app comes back to the foreground', function () {
+    if (! class_exists(AppForegrounded::class)) {
+        $this->markTestSkipped('This core has no foreground event.');
+    }
+
+    app(Ota::class)->onLaunch();
+    event(new AppForegrounded);
+
+    // Native decides whether one is due, so every return is passed on.
+    expect($this->bridge->callsTo('Ota.Silent'))->toHaveCount(2);
+});
+
+it('leaves a return to the foreground alone outside silent mode', function () {
+    if (! class_exists(AppForegrounded::class)) {
+        $this->markTestSkipped('This core has no foreground event.');
+    }
+
+    config(['nativephp-ota.mode' => 'prompt']);
+
+    event(new AppForegrounded);
+
+    expect($this->bridge->callsTo('Ota.Silent'))->toBeEmpty()
+        ->and($this->bridge->callsTo('Ota.Prompt'))->toBeEmpty();
+});

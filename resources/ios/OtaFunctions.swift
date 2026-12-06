@@ -293,13 +293,16 @@ enum OtaFunctions {
     /// straight away. How it went goes back to PHP as the events PHP named.
     class Silent: BridgeFunction {
         func execute(parameters: [String: Any]) throws -> [String: Any] {
-            // Once per process, for the same reason as the prompt: PHP boots
-            // more than once per launch and asks every time.
+            // PHP boots more than once per launch and asks every time, and
+            // asks again each time the app comes back to the foreground, so
+            // a check starts only when none is running and none started
+            // in the last few minutes.
             guard OtaFunctions.claimSilent() else {
                 return BridgeResponse.success(data: ["scheduled": false, "reason": "already started"])
             }
 
             DispatchQueue.global(qos: .utility).async {
+                defer { OtaFunctions.finishSilent() }
                 OtaFunctions.updateSilently(parameters: parameters)
             }
 
@@ -358,7 +361,11 @@ enum OtaFunctions {
 
     private static let claimLock = NSLock()
     private static var prompted = false
-    private static var updatedSilently = false
+    private static var updatingSilently = false
+    private static var silentStartedAt: Date?
+
+    /// How long after one silent check the next may start.
+    static let silentInterval: TimeInterval = 300
 
     /// True the first time it is called in this process, false after.
     fileprivate static func claimPrompt() -> Bool {
@@ -369,13 +376,22 @@ enum OtaFunctions {
         return true
     }
 
-    /// True the first time it is called in this process, false after.
+    /// True when no silent check is running and none started in the last
+    /// `silentInterval`; the caller then runs one and calls finishSilent().
     fileprivate static func claimSilent() -> Bool {
         claimLock.lock()
         defer { claimLock.unlock() }
-        if updatedSilently { return false }
-        updatedSilently = true
+        if updatingSilently { return false }
+        if let started = silentStartedAt, Date().timeIntervalSince(started) < silentInterval { return false }
+        updatingSilently = true
+        silentStartedAt = Date()
         return true
+    }
+
+    fileprivate static func finishSilent() {
+        claimLock.lock()
+        defer { claimLock.unlock() }
+        updatingSilently = false
     }
 
     /// Whether the queued payload is already this release: pending.zip is

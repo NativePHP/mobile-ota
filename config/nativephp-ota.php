@@ -2,7 +2,7 @@
 
 return [
     // prompt: once per launch, when the app is on screen, ask Later / Update if a release is waiting.
-    // silent: once per launch, check and download in the background with no dialog; the launch never waits for it.
+    // silent: on launch and when the app returns to the foreground (at most every 5 minutes), check and download in the background with no dialog; the launch never waits for it.
     // manual: only Ota::check() / a button. Any update applies on the next launch.
     'mode' => env('NATIVEPHP_OTA_MODE', 'manual'),
 

@@ -317,6 +317,17 @@ class Ota
     }
 
     /**
+     * The app came back from the background. In silent mode, check again;
+     * native skips it when a check is running or started a few minutes ago.
+     */
+    public function onForeground(): void
+    {
+        if (config('nativephp-ota.mode', 'manual') === 'silent') {
+            $this->updateSilently();
+        }
+    }
+
+    /**
      * Once per runtime, which in the persistent runtime is once per launch.
      */
     private function promptOnce(): void
